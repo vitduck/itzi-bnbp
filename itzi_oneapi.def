@@ -1,0 +1,65 @@
+Bootstrap: docker
+From: osgeo/grass-gis@sha256:bfe3c8f94bb47a2b1ed183ac440cfbaf26b6c66205ae60ceb776b652ae9a4ec1
+Stage: build
+
+%arguments
+    ARCH_FLAGS=-march=x86-64-v4 -mprefer-vector-width=512 -fp-model=precise
+    ITZI_TAG=v26.6
+
+%files
+    oneAPI.list /opt/oneAPI.list
+    itzi_setup.patch /workspace/itzi_setup.patch
+
+%post -c /bin/bash
+    apt-get update
+    apt-get -y install ca-certificates
+    curl -fsSL https://apt.repos.intel.com/intel-gpg-keys/GPG-PUB-KEY-INTEL-SW-PRODUCTS.PUB -o /usr/share/keyrings/oneapi-archive-keyring.asc
+    mv /opt/oneAPI.list /etc/apt/sources.list.d/oneAPI.list
+    apt-get update
+    apt-get -y install intel-oneapi-compiler-dpcpp-cpp-2026.2
+    apt-get -y remove libomp-18-dev
+    . /opt/intel/oneapi/setvars.sh
+    set -e
+
+    pip3 install --break-system-packages numpy cython setuptools
+    mkdir -p /wheels
+
+    cd /workspace
+    git clone --depth 1 --branch {{ ITZI_TAG }} https://github.com/ItziModel/itzi
+    cd itzi
+    patch -p1 < /workspace/itzi_setup.patch
+    export CC=icx
+    export LDSHARED="icx -shared"
+    export ITZI_CFLAGS="-O3 -w -fiopenmp -qopt-report=3 {{ ARCH_FLAGS }}"
+    export ITZI_LDFLAGS="-fiopenmp"
+    pip3 wheel . --no-deps --no-build-isolation -w /wheels -v > /wheels/itzi_build.log 2>&1
+    find . -name "*.optrpt" -exec cp {} /wheels/ \;
+
+Bootstrap: docker
+From: osgeo/grass-gis@sha256:bfe3c8f94bb47a2b1ed183ac440cfbaf26b6c66205ae60ceb776b652ae9a4ec1
+Stage: final
+
+%files
+    oneAPI.list /opt/oneAPI.list
+
+%files from build
+    /wheels /opt/itzi/build
+
+%post
+    apt-get update
+    apt-get -y install ca-certificates
+    curl -fsSL https://apt.repos.intel.com/intel-gpg-keys/GPG-PUB-KEY-INTEL-SW-PRODUCTS.PUB -o /usr/share/keyrings/oneapi-archive-keyring.asc
+    mv /opt/oneAPI.list /etc/apt/sources.list.d/oneAPI.list
+    apt-get update
+    apt-get -y install patchelf intel-oneapi-runtime-openmp intel-oneapi-runtime-compilers
+    pip3 install --break-system-packages /opt/itzi/build/itzi-*.whl
+    cd /usr/local/lib/python3.12/dist-packages
+    GOMP=$(basename swmm_toolkit.libs/libgomp-*.so*)
+    patchelf --replace-needed $GOMP libiomp5.so swmm/toolkit/libswmm5.so swmm/toolkit/_solver.abi3.so
+    rm -rf swmm_toolkit.libs
+    apt-get clean
+    rm -rf /var/lib/apt/lists/*
+    echo "export LD_LIBRARY_PATH=/opt/intel/oneapi/redist/lib:\$LD_LIBRARY_PATH" >> /.singularity.d/env/90-environment.sh
+
+%runscript
+    exec itzi "$@"

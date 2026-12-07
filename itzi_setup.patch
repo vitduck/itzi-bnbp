@@ -1,0 +1,15 @@
+diff --git a/setup.py b/setup.py
+index 4e2eba8..ae60bbb 100644
+--- a/setup.py
++++ b/setup.py
+@@ -127,8 +127,8 @@ class BuildConfig:
+             else:
+                 # Linux and other Unix systems
+                 if self.use_openmp:
+-                    compile_args = self.base_compile_args_unix + ["-march=native"]
+-                    link_args = self.base_link_args_unix
++                    compile_args = os.getenv("ITZI_CFLAGS", "-O3 -w -fopenmp -march=native").split()
++                    link_args = os.getenv("ITZI_LDFLAGS", "-lgomp").split()
+                 else:
+                     compile_args = self.base_compile_args_plain + ["-march=native"]
+                     link_args = []

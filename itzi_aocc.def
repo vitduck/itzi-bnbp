@@ -1,0 +1,60 @@
+Bootstrap: docker
+From: osgeo/grass-gis@sha256:bfe3c8f94bb47a2b1ed183ac440cfbaf26b6c66205ae60ceb776b652ae9a4ec1
+Stage: build
+
+%arguments
+    ARCH_FLAGS=-march=x86-64-v4 -mprefer-vector-width=512 -ffp-model=precise
+    AOCC_DEB=aocc-compiler-6.0.0_1_amd64.deb
+    ITZI_TAG=v26.6
+
+%files
+    {{ AOCC_DEB }} /opt/aocc.deb
+    itzi_setup.patch /workspace/itzi_setup.patch
+
+%post -c /bin/bash
+    apt-get update
+    apt-get -y install ca-certificates /opt/aocc.deb
+    apt-get -y remove libomp-18-dev
+    . /opt/AMD/aocc-compiler-*/setenv_AOCC.sh
+    set -e
+
+    pip3 install --break-system-packages numpy cython setuptools
+    mkdir -p /wheels /wheels/aocc_lib
+
+    cd /workspace
+    git clone --depth 1 --branch {{ ITZI_TAG }} https://github.com/ItziModel/itzi
+    cd itzi
+    patch -p1 < /workspace/itzi_setup.patch
+    export CC=clang
+    export LDSHARED="clang -shared"
+    export ITZI_CFLAGS="-O3 -w -fopenmp {{ ARCH_FLAGS }}"
+    export ITZI_LDFLAGS="-fopenmp"
+    pip3 wheel . --no-deps --no-build-isolation -w /wheels -v > /wheels/itzi_build.log 2>&1
+
+    # aocc runtime libraries the kernels need, plus libomp for swmm
+    pip3 install --break-system-packages --no-deps /wheels/itzi-*.whl
+    for f in $(ldd /usr/local/lib/python3.12/dist-packages/itzi/*.so | grep /opt/AMD | awk '{print $3}' | sort -u); do cp -L $f /wheels/aocc_lib/; done
+    cp -L /opt/AMD/aocc-compiler-*/lib/libomp.so /wheels/aocc_lib/
+
+Bootstrap: docker
+From: osgeo/grass-gis@sha256:bfe3c8f94bb47a2b1ed183ac440cfbaf26b6c66205ae60ceb776b652ae9a4ec1
+Stage: final
+
+%files from build
+    /wheels /opt/itzi/build
+    /wheels/aocc_lib /opt/aocc/lib
+
+%post
+    apt-get update
+    apt-get -y install patchelf
+    pip3 install --break-system-packages /opt/itzi/build/itzi-*.whl
+    cd /usr/local/lib/python3.12/dist-packages
+    GOMP=$(basename swmm_toolkit.libs/libgomp-*.so*)
+    patchelf --replace-needed $GOMP libomp.so swmm/toolkit/libswmm5.so swmm/toolkit/_solver.abi3.so
+    rm -rf swmm_toolkit.libs
+    apt-get clean
+    rm -rf /var/lib/apt/lists/*
+    echo "export LD_LIBRARY_PATH=/opt/aocc/lib:\$LD_LIBRARY_PATH" >> /.singularity.d/env/90-environment.sh
+
+%runscript
+    exec itzi "$@"

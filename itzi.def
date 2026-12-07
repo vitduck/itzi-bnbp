@@ -1,0 +1,11 @@
+Bootstrap: docker
+From: osgeo/grass-gis@sha256:bfe3c8f94bb47a2b1ed183ac440cfbaf26b6c66205ae60ceb776b652ae9a4ec1
+
+%arguments
+    ITZI_VERSION=26.6
+
+%post
+    pip3 install --break-system-packages itzi=={{ ITZI_VERSION }}
+
+%runscript
+    exec itzi "$@"
